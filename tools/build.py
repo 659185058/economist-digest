@@ -10,7 +10,8 @@
 
 产物：
     site/index.html                    首页（期号列表，新的在上）
-    site/issues/<期号>/index.html      每期只读页面
+    site/issues/<期号>/index.html      每期目录页（文章列表 + 预估时长）
+    site/issues/<期号>/<序号-标题>/    每篇文章的独立页面
     site/feed.xml                      RSS 2.0（含全文）
     site/atom.xml                      Atom 1.0（含全文）
     site/assets/*                      样式与脚本
@@ -25,6 +26,7 @@ import html
 import re
 import shutil
 import sys
+import unicodedata
 from email.utils import format_datetime
 from pathlib import Path
 
@@ -46,6 +48,11 @@ LANG = "en"
 # 5 期约 2.1 MB，安全。旧期仍可在网页版翻阅，只是不进订阅源。
 FEED_MAX_ISSUES = 5
 
+# 阅读时长估算（词/分钟）。英文默读约 200-250，语音朗读约 130-170。
+# 觉得估得偏快或偏慢，直接改这两个数字即可。
+READ_WPM = 220
+LISTEN_WPM = 150
+
 
 def asset_version() -> str:
     """样式与脚本的内容指纹，拼到资源 URL 的 ?v= 上。
@@ -64,13 +71,66 @@ def asset_version() -> str:
 
 # ---------------- 数据结构 ----------------
 
+def make_slug(n: int, title: str) -> str:
+    """文章页的目录名：两位序号 + 英文标题缩写，如 03-politics。
+    带序号所以一期之内必然唯一；中文等非 ASCII 字符会被去掉。"""
+    t = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
+    t = re.sub(r"[^a-z0-9]+", "-", t.lower()).strip("-")[:60].strip("-")
+    return f"{n:02d}-{t}" if t else f"{n:02d}"
+
+
+def split_dek(body: str) -> tuple[str, str]:
+    """正文开头若是单独一行 *斜体*，视为副标题，从正文中拆出。"""
+    lines = body.split("\n")
+    for i, line in enumerate(lines):
+        s_ = line.strip()
+        if not s_:
+            continue
+        m = re.fullmatch(r"\*([^*]+)\*", s_)
+        if m:
+            return m.group(1).strip(), "\n".join(lines[i + 1:]).strip()
+        break
+    return "", body
+
+
+def minutes_for(words: int, wpm: int) -> int:
+    return max(1, round(words / wpm)) if words else 0
+
+
 class Article:
     def __init__(self, title: str, body: str, section: str):
         self.title = title
-        self.body = body
+        self.body = body                      # 原始 Markdown（含副标题，RSS 用）
         self.section = section
-        self.slug = slugify(title)
-        self.words = len(plain_text(body).split())
+        self.dek, self.main_md = split_dek(body)
+        self.slug = ""                        # 由 Issue 统一编号后填入
+        self.is_page = bool(title and title != section)
+        self._html: str | None = None
+        self._words: int | None = None
+
+    @property
+    def html(self) -> str:
+        """正文 HTML（不含标题与副标题），文章页用。"""
+        if self._html is None:
+            self._html = render(self.main_md)
+        return self._html
+
+    @property
+    def words(self) -> int:
+        if self._words is None:
+            text = re.sub(r"<figure>.*?</figure>", " ", self.html, flags=re.S)
+            n = len(plain_text(text).split())
+            n += len(self.dek.split()) + len(self.title.split())
+            self._words = n
+        return self._words
+
+    @property
+    def read_min(self) -> int:
+        return minutes_for(self.words, READ_WPM)
+
+    @property
+    def listen_min(self) -> int:
+        return minutes_for(self.words, LISTEN_WPM)
 
 
 class Issue:
@@ -147,10 +207,30 @@ class Issue:
             for sec in self.sections:
                 self.articles.append(Article(sec, "", sec))
 
+        # 栏目锚点 id（保证唯一）
+        used: set[str] = set()
+        self.sec_ids: dict[str, str] = {}
+        for sec in self.sections:
+            base = slugify(sec)
+            cand, k = base, 2
+            while cand in used:
+                cand, k = f"{base}-{k}", k + 1
+            used.add(cand)
+            self.sec_ids[sec] = cand
+
+        # 按「栏目顺序 → 栏目内文章」排出有独立页面的文章，并编号
+        self.pages: list[Article] = []
+        for sec in self.sections:
+            for a in self.articles:
+                if a.section == sec and a.is_page:
+                    self.pages.append(a)
+        for n, a in enumerate(self.pages, 1):
+            a.slug = make_slug(n, a.title)
+
     @property
     def minutes(self) -> int:
         words = sum(a.words for a in self.articles)
-        return max(1, round(words / 220)) if words else 0
+        return minutes_for(words, READ_WPM)
 
     @property
     def slug(self) -> str:
@@ -193,7 +273,8 @@ def load_templates() -> dict[str, str]:
     """载入模板。HTML 用 .html，订阅源用 .xml。"""
     tpl = {}
     specs = {"base": "base.html", "index": "index.html",
-             "issue": "issue.html", "feed": "feed.xml", "atom": "atom.xml"}
+             "issue": "issue.html", "article": "article.html",
+             "feed": "feed.xml", "atom": "atom.xml"}
     for key, filename in specs.items():
         p = TEMPLATE_DIR / filename
         if not p.is_file():
@@ -243,27 +324,57 @@ def render_issue_body(issue: Issue) -> str:
     return "\n".join(parts)
 
 
-def build_toc(issue: Issue) -> str:
-    """两级目录：栏目标题 + 该栏目下的文章，可点击跳转。
+def build_toc(issue: Issue, current: Article | None = None,
+              art_prefix: str = "", sec_prefix: str = "") -> str:
+    """两级目录：栏目标题 + 该栏目下的文章。
 
-    桌面端常驻侧栏，移动端折叠为抽屉，由 CSS 与 reader.js 控制。
+    文章链接指向各自的独立页面；栏目标题指向期号目录页上的栏目锚点。
+    art_prefix / sec_prefix 是当前页面到「期号目录页」的相对路径：
+      期号目录页自己用 ("", "")，文章页用 ("../", "../")。
+    current 为当前文章（文章页高亮用）。
     """
+    esc = lambda t: html.escape(t, quote=True)  # noqa: E731
     items = []
     for sec in issue.sections:
-        sec_id = slugify(sec)
-        arts = [a for a in issue.articles
-                if a.section == sec and a.title and a.title != sec]
-        subs = "".join(
-            f'<li><a class="toc-art" href="#{html.escape(a.slug, quote=True)}">'
-            + html.escape(a.title) + "</a></li>"
-            for a in arts)
+        arts = [a for a in issue.pages if a.section == sec]
+        subs = []
+        for a in arts:
+            on = current is not None and a is current
+            subs.append(
+                f'<li><a class="toc-art{" active" if on else ""}" '
+                f'href="{art_prefix}{esc(a.slug)}/"'
+                + (' aria-current="page"' if on else "")
+                + f">{html.escape(a.title)}</a></li>")
         items.append(
-            f'<li class="toc-sec">'
-            f'<a class="toc-head" href="#{html.escape(sec_id, quote=True)}">'
+            '<li class="toc-sec">'
+            f'<a class="toc-head" href="{sec_prefix}#{esc(issue.sec_ids[sec])}">'
             + html.escape(sec) + "</a>"
-            + (f'<ul class="toc-subs">{subs}</ul>' if subs else "")
+            + (f'<ul class="toc-subs">{"".join(subs)}</ul>' if subs else "")
             + "</li>")
     return "\n".join(items)
+
+
+def render_issue_index(issue: Issue) -> str:
+    """期号目录页的主体：每个栏目下列出文章（标题、副标题、预估时长）。"""
+    parts: list[str] = []
+    for sec in issue.sections:
+        parts.append(f'<h2 id="{html.escape(issue.sec_ids[sec], quote=True)}">'
+                     + html.escape(sec) + "</h2>")
+        arts = [a for a in issue.pages if a.section == sec]
+        if not arts:
+            continue
+        lis = []
+        for a in arts:
+            dek = (f'<span class="art-dek">{html.escape(a.dek)}</span>'
+                   if a.dek else "")
+            lis.append(
+                f'<li><a href="{html.escape(a.slug, quote=True)}/">'
+                f'<span class="art-title">{html.escape(a.title)}</span>'
+                f"{dek}"
+                f'<span class="art-meta">约 {a.read_min} 分钟阅读 · '
+                f"朗读约 {a.listen_min} 分钟</span></a></li>")
+        parts.append('<ul class="art-list">' + "".join(lis) + "</ul>")
+    return "\n".join(parts)
 
 
 def build_index_page(issues: list[Issue], tpl: dict[str, str],
@@ -305,6 +416,7 @@ def build_index_page(issues: list[Issue], tpl: dict[str, str],
         "body": content,
         "assets": "assets",
         "lang": LANG,
+        "feed_href": "feed.xml",
         "atom_href": "atom.xml",
         "extra_head": "",
         "asset_ver": asset_version(),
@@ -336,7 +448,7 @@ def build_issue_page(iss: Issue, tpl: dict[str, str], base_url: str) -> str:
     toc = build_toc(iss)
     # 期号页位于 issues/<期号>/ 下，回到站点根需上溯两级
     root = "../../"
-    prose = rewrite_images(render_issue_body(iss), root)
+    prose = render_issue_index(iss)
 
     # 封面：内容源里写在正文之前的第一张图
     cover_html = ""
@@ -372,6 +484,66 @@ def build_issue_page(iss: Issue, tpl: dict[str, str], base_url: str) -> str:
         "body": content,
         "assets": root + "assets",
         "lang": LANG,
+        "feed_href": root + "feed.xml",
+        "atom_href": root + "atom.xml",
+        "extra_head": "",
+        "asset_ver": asset_version(),
+    })
+
+
+def build_article_page(iss: Issue, art: Article, idx: int,
+                       tpl: dict[str, str], base_url: str) -> str:
+    """单篇文章页：issues/<期号>/<序号-标题>/index.html"""
+    root = "../../../"
+    url = base_url.rstrip("/") + "/" + iss.url + art.slug + "/"
+    prose = rewrite_images(art.html, root)
+
+    prev_a = iss.pages[idx - 1] if idx > 0 else None
+    next_a = iss.pages[idx + 1] if idx + 1 < len(iss.pages) else None
+    esc = lambda t: html.escape(t, quote=True)  # noqa: E731
+
+    def pager_link(cls: str, label: str, href: str, title: str) -> str:
+        return (f'<a class="{cls}" href="{esc(href)}">'
+                f'<span class="lbl">{label}</span>'
+                f'<span class="ttl">{html.escape(title)}</span></a>')
+
+    pager = (
+        pager_link("prev", "← 上一篇", f"../{prev_a.slug}/", prev_a.title)
+        if prev_a else
+        pager_link("prev", "← 返回", "../", "本期目录"))
+    pager += (
+        pager_link("next", "下一篇 →", f"../{next_a.slug}/", next_a.title)
+        if next_a else
+        pager_link("next", "读完了 →", "../", "返回本期目录"))
+
+    meta = (
+        f"<span>{html.escape(human_date(iss.date, iss.issue))}</span>"
+        f"<span>约 {art.read_min} 分钟阅读</span>"
+        f"<span>朗读约 {art.listen_min} 分钟</span>"
+        f"<span>{art.words} 词</span>")
+
+    content = fill(tpl["article"], {
+        "issue_href": "../",
+        "eyebrow": html.escape(art.section),
+        "heading": html.escape(art.title),
+        "dek": (f'<p class="dek">{html.escape(art.dek)}</p>'
+                if art.dek else ""),
+        "meta": meta,
+        "toc": build_toc(iss, art, "../", "../"),
+        "prose": prose,
+        "pager": pager,
+        "theme_bar": theme_bar(),
+        "footer": footer(base_url, root),
+    })
+
+    return fill(tpl["base"], {
+        "title": f"{art.title} · {iss.title} · {SITE_TITLE}",
+        "description": html.escape(art.dek or art.title, quote=True),
+        "canonical": url,
+        "body": content,
+        "assets": root + "assets",
+        "lang": LANG,
+        "feed_href": root + "feed.xml",
         "atom_href": root + "atom.xml",
         "extra_head": "",
         "asset_ver": asset_version(),
@@ -543,6 +715,14 @@ def build(out_dir: Path, base_url: str) -> int:
         d.mkdir(parents=True, exist_ok=True)
         (d / "index.html").write_text(
             build_issue_page(iss, tpl, base_url), encoding="utf-8")
+
+        # 每篇文章一个独立页面
+        for i, art in enumerate(iss.pages):
+            ad = d / art.slug
+            ad.mkdir(parents=True, exist_ok=True)
+            (ad / "index.html").write_text(
+                build_article_page(iss, art, i, tpl, base_url),
+                encoding="utf-8")
 
         # 复制该期图片到 assets/img/<期号>/
         src_dir = CONTENT_DIR / iss.issue.replace(".", "-")
