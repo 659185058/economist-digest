@@ -60,10 +60,26 @@
       isDesktop.addListener(syncToc);
     }
     toc.addEventListener("toggle", function () {
+      if (toc.open) revealCurrent();
       if (toc.hasAttribute("data-locked")) return;
       try { localStorage.setItem(TOC_KEY, toc.open ? "open" : "closed"); }
       catch (e) {}
     });
+
+    /* 文章页：把目录里「当前这篇」滚到中间，方便看到前后文章 */
+    function revealCurrent() {
+      var cur = toc.querySelector('a[aria-current="page"]');
+      if (!cur) return;
+      var boxes = [cur.closest("ol"), toc];
+      for (var b = 0; b < boxes.length; b++) {
+        var box = boxes[b];
+        if (!box || box.scrollHeight <= box.clientHeight) continue;
+        var bb = box.getBoundingClientRect();
+        var rr = cur.getBoundingClientRect();
+        box.scrollTop += (rr.top - bb.top) - bb.height / 2 + rr.height / 2;
+      }
+    }
+    revealCurrent();
   }
 
   /* ---------- 阅读进度 + 当前文章高亮 ---------- */
