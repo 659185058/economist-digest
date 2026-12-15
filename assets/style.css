@@ -616,3 +616,102 @@ a:hover { text-decoration: underline; }
   .prose h3 { break-after: avoid; }
   a { color: #000; text-decoration: none; }
 }
+
+/* ============================================================
+   一篇一页：期号目录页的文章列表 + 单篇文章页
+   ============================================================ */
+
+/* 期号目录页：手机上主体列表本身就是目录，隐藏重复的目录抽屉；
+   桌面端保留左侧常驻目录 */
+.issue-index .toc { display: none; }
+@media (min-width: 1000px) {
+  .issue-index .toc { display: block; }
+}
+
+/* 文章列表 */
+.prose .art-list { list-style: none; margin: 0 0 1rem; padding: 0; }
+.prose .art-list li { margin: 0; border-bottom: 1px solid var(--border); }
+.prose .art-list a {
+  display: block;
+  padding: .85rem .25rem;
+  color: inherit;
+}
+.prose .art-list a:hover { background: var(--bg-soft); text-decoration: none; }
+.prose .art-list a:hover .art-title { color: var(--accent); }
+.art-list .art-title {
+  display: block;
+  font-family: var(--font-head);
+  font-size: 1.08rem;
+  font-weight: 800;
+  line-height: 1.3;
+  letter-spacing: -.01em;
+}
+.art-list .art-dek {
+  display: block;
+  margin-top: .2rem;
+  font-family: var(--font-sans);
+  font-size: .85rem;
+  line-height: 1.45;
+  color: var(--text-soft);
+}
+.art-list .art-meta {
+  display: block;
+  margin-top: .3rem;
+  font-family: var(--font-sans);
+  font-size: .72rem;
+  color: var(--text-faint);
+}
+
+/* 单篇文章页头部（复用 .issue-head 的底纹，再微调） */
+.article-head { padding-top: 0; }
+.article-head h1 {
+  font-size: clamp(1.8rem, 5.4vw, 2.6rem);
+  line-height: 1.12;
+}
+.article-head .dek {
+  margin: 0 0 .9rem;
+  font-family: var(--font-sans);
+  font-size: 1.05rem;
+  line-height: 1.45;
+  color: var(--text-soft);
+}
+
+/* 上一篇 / 下一篇 */
+.pager {
+  display: flex;
+  gap: 1rem;
+  margin: 3rem 0 0;
+  padding-top: 1.2rem;
+  border-top: 4px solid var(--accent);
+  font-family: var(--font-sans);
+}
+.pager a {
+  flex: 1 1 0;
+  min-width: 0;
+  display: block;
+  padding: .75rem .9rem;
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+}
+.pager a:hover { border-color: var(--accent); text-decoration: none; }
+.pager .lbl {
+  display: block;
+  margin-bottom: .25rem;
+  font-size: .68rem;
+  font-weight: 800;
+  letter-spacing: .12em;
+  color: var(--accent);
+}
+.pager .ttl {
+  display: block;
+  font-size: .92rem;
+  font-weight: 700;
+  line-height: 1.35;
+}
+.pager .next { text-align: right; }
+@media (max-width: 560px) {
+  .pager { flex-direction: column; }
+}
+@media print {
+  .pager { display: none !important; }
+}
