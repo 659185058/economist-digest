@@ -1,0 +1,43 @@
+<header class="topbar">
+  <a class="brand" href="{{ issue_href }}">← 本期目录</a>
+  <span class="spacer"></span>
+  {{ theme_bar }}
+</header>
+
+<div class="wrap-wide">
+  <div class="issue-body">
+    <!-- 目录放在 <main> 之外：朗读/阅读模式只会取到文章本身 -->
+    <details class="toc">
+      <summary>目录</summary>
+      <ol>
+        {{ toc }}
+      </ol>
+    </details>
+
+    <main class="prose">
+      <article>
+        <header class="issue-head article-head">
+          <p class="eyebrow">{{ eyebrow }}</p>
+          <h1>{{ heading }}</h1>
+          {{ dek }}
+          <p class="meta">{{ meta }}</p>
+        </header>
+
+        {{ prose }}
+      </article>
+
+      <nav class="pager" aria-label="上一篇 / 下一篇">
+        {{ pager }}
+      </nav>
+    </main>
+  </div>
+</div>
+
+{{ footer }}
+
+<button id="to-top" class="to-top" type="button" aria-label="回到顶部" title="回到顶部">
+  <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">
+    <path d="M12 19V6M12 6l-6 6M12 6l6 6" fill="none" stroke="currentColor"
+          stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+</button>
