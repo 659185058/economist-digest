@@ -46,6 +46,16 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt || true
 
+      # 压缩后的图片缓存在这里：日常只需处理新一期的图片，构建只要几秒。
+      # 第一次运行（缓存为空）要把全部往期图片压一遍，大约需要 5-10 分钟。
+      - name: 缓存压缩后的图片
+        uses: actions/cache@v4
+        with:
+          path: .imgcache
+          key: imgcache-v1-${{ hashFiles('content/*.md') }}
+          restore-keys: |
+            imgcache-v1-
+
       - name: 生成站点
         env:
           # RSS/Atom 中的链接与图片必须是绝对地址，否则阅读器无法加载。
