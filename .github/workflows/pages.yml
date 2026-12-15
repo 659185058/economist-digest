@@ -54,7 +54,7 @@ jobs:
           # workflow_dispatch 事件下可能为 null，会让链接退化成相对路径
           # 导致订阅源静默失效。默认值写死仓库地址，vars.SITE_URL 优先，
           # 换自定义域名时只需在仓库 Variables 里改，不用动代码。
-          SITE_URL: ${{ vars.SITE_URL || 'https://1935897916-cpu.github.io/economist-digest/' }}
+          SITE_URL: ${{ vars.SITE_URL || 'https://659185058.github.io/economist-digest/' }}
         run: |
           echo "站点 URL: $SITE_URL"
           python tools/build.py --out site --base-url "$SITE_URL"
